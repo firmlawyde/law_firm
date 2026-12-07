@@ -5,6 +5,9 @@ import { listEvents } from "@/server/services/event-service";
 import { listAllTasks } from "@/server/services/task-service";
 import { listMatters } from "@/server/services/matter-service";
 import { listNotifications } from "@/server/services/notification-service";
+import { authorize } from "@/server/auth/authorize";
+import { isForbiddenError } from "@/server/auth/errors";
+import { DeniedState } from "@/components/app/denied-state";
 import { MobileCourtroomClient } from "./mobile-courtroom-client";
 
 export default async function MobileCourtroomPage({
@@ -20,6 +23,15 @@ export default async function MobileCourtroomPage({
     redirect(`/${locale}/login`);
   }
 
+  try {
+    await authorize(session, "matter.view");
+  } catch (err) {
+    if (isForbiddenError(err)) {
+      return <DeniedState locale={locale} backHref={`/${locale}/dashboard`} />;
+    }
+    throw err;
+  }
+
   // Today & 7-day window
   const now = new Date();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -33,9 +45,9 @@ export default async function MobileCourtroomPage({
     listNotifications(session).catch(() => []),
   ]);
 
-  // Filter tasks to pending or overdue
+  // Filter tasks to pending or in-progress
   const pendingTasks = allTasks.filter(
-    (t: any) => t.status === "PENDING" || t.status === "IN_PROGRESS"
+    (t: any) => t.status === "TODO" || t.status === "IN_PROGRESS" || t.status === "WAITING"
   );
 
   return (

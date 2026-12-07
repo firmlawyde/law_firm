@@ -46,6 +46,7 @@ import {
 import { getActiveGrantsForUserAction } from "@/server/actions/access-grant-actions";
 import { globalSearchAction } from "@/server/actions/search-actions";
 import { OfflineSyncIndicator } from "@/components/offline/offline-sync-indicator";
+import { ROLE_PERMISSIONS_MATRIX, type RoleKey } from "@/server/auth/permission-matrix";
 import type { GlobalSearchResult } from "@/server/services/search-service";
 
 export interface NavItem {
@@ -55,6 +56,8 @@ export interface NavItem {
   href: string;
   icon: React.ComponentType<{ className?: string }>;
   badge?: string | number;
+  requiredAnyPermissions?: string[];
+  allowedRoles?: string[];
 }
 
 export interface NavGroup {
@@ -83,7 +86,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "My tasks",
         href: "/tasks",
         icon: CheckSquare,
-        badge: 4,
+        requiredAnyPermissions: ["task.view"],
       },
       {
         key: "calendar",
@@ -91,6 +94,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Calendar",
         href: "/calendar",
         icon: CalendarDays,
+        requiredAnyPermissions: ["event.view"],
       },
       {
         key: "mobile",
@@ -98,6 +102,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Mobile Court",
         href: "/mobile",
         icon: Smartphone,
+        requiredAnyPermissions: ["matter.view"],
       },
     ],
   },
@@ -112,7 +117,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Inquiries",
         href: "/inquiries",
         icon: Inbox,
-        badge: 2,
+        requiredAnyPermissions: ["inquiry.view"],
       },
       {
         key: "parties",
@@ -120,6 +125,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Clients & parties",
         href: "/parties",
         icon: Users,
+        requiredAnyPermissions: ["party.view"],
       },
       {
         key: "matters",
@@ -127,6 +133,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Matters",
         href: "/matters",
         icon: Briefcase,
+        requiredAnyPermissions: ["matter.view"],
       },
       {
         key: "conflicts",
@@ -134,6 +141,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Conflict checks",
         href: "/conflicts",
         icon: Scale,
+        requiredAnyPermissions: ["conflict.view"],
       },
       {
         key: "documents",
@@ -141,6 +149,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Documents",
         href: "/documents",
         icon: FileText,
+        requiredAnyPermissions: ["document.view"],
       },
       {
         key: "library",
@@ -162,6 +171,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Billing & Funds",
         href: "/finance",
         icon: Banknote,
+        allowedRoles: ["PARTNER", "LEAD_LAWYER", "ASSOCIATE_LAWYER", "SECRETARY", "ACCOUNTANT"],
       },
     ],
   },
@@ -176,6 +186,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Reports",
         href: "/reports",
         icon: BarChart3,
+        requiredAnyPermissions: ["report.view"],
       },
     ],
   },
@@ -190,6 +201,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Users & roles",
         href: "/admin/users",
         icon: UsersRound,
+        requiredAnyPermissions: ["user.view"],
       },
       {
         key: "workflows",
@@ -197,6 +209,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Workflows",
         href: "/admin/workflows",
         icon: GitBranch,
+        allowedRoles: ["PARTNER", "FUNCTIONAL_ADMIN", "TECHNICAL_ADMIN"],
       },
       {
         key: "roles",
@@ -204,6 +217,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Roles & permissions",
         href: "/admin/roles",
         icon: Database,
+        requiredAnyPermissions: ["role.view"],
       },
       {
         key: "audit",
@@ -211,6 +225,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Audit trail",
         href: "/admin/audit",
         icon: ShieldCheck,
+        requiredAnyPermissions: ["audit.view_global"],
       },
       {
         key: "accessGrants",
@@ -218,6 +233,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "Access grants",
         href: "/admin/access-grants",
         icon: KeyRound,
+        requiredAnyPermissions: ["accessgrant.request", "accessgrant.approve"],
       },
       {
         key: "system",
@@ -225,6 +241,7 @@ export const NAVIGATION_GROUPS: NavGroup[] = [
         labelEn: "System supervision",
         href: "/admin/system",
         icon: Activity,
+        allowedRoles: ["PARTNER", "FUNCTIONAL_ADMIN", "TECHNICAL_ADMIN"],
       },
     ],
   },
@@ -241,6 +258,7 @@ export interface AppShellProps {
   breadcrumbs?: BreadcrumbItem[];
   userName?: string;
   userRoleLabel?: string;
+  userRoleKey?: string;
   firmName?: string;
 }
 
@@ -250,6 +268,7 @@ export function AppShell({
   breadcrumbs,
   userName = "Me Jean-Paul Mbarga",
   userRoleLabel = locale === "en" ? "Managing Partner" : "Associé Gérant",
+  userRoleKey = "PARTNER",
   firmName = "Cabinet Mbarga & Associés",
 }: AppShellProps) {
   const pathname = usePathname() || `/${locale}/dashboard`;
@@ -402,38 +421,71 @@ export function AppShell({
     return pathname === localized || pathname.startsWith(`${localized}/`);
   };
 
+  const effectivePermissionSet = React.useMemo(() => {
+    const basePerms = ROLE_PERMISSIONS_MATRIX[userRoleKey as RoleKey] ?? [];
+    const set = new Set<string>(basePerms);
+    if (userRoleKey === "TECHNICAL_ADMIN" && activeGrants.length > 0) {
+      set.add("matter.view");
+      set.add("document.view");
+      set.add("task.view");
+      set.add("event.view");
+      set.add("party.view");
+    }
+    return set;
+  }, [userRoleKey, activeGrants]);
+
+  const visibleNavigationGroups = React.useMemo(() => {
+    return NAVIGATION_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        if (item.allowedRoles && !item.allowedRoles.includes(userRoleKey)) {
+          return false;
+        }
+        if (item.requiredAnyPermissions && item.requiredAnyPermissions.length > 0) {
+          return item.requiredAnyPermissions.some((perm) => effectivePermissionSet.has(perm));
+        }
+        return true;
+      }),
+    })).filter((group) => group.items.length > 0);
+  }, [userRoleKey, effectivePermissionSet]);
+
   const quickCreateActions = [
     {
       key: "inquiry",
       labelFr: "Nouvelle demande / prospect",
       labelEn: "New inquiry / prospect",
       href: buildHref("/inquiries"),
+      perm: "inquiry.create",
     },
     {
       key: "party",
       labelFr: "Nouvelle partie / client",
       labelEn: "New party / client",
       href: buildHref("/parties"),
+      perm: "party.create",
     },
     {
       key: "matter",
       labelFr: "Ouvrir un dossier",
       labelEn: "Open a matter",
-      href: buildHref("/matters"),
+      href: buildHref("/matters/new"),
+      perm: "matter.create",
     },
     {
       key: "task",
       labelFr: "Créer une tâche",
       labelEn: "Create a task",
       href: buildHref("/tasks"),
+      perm: "task.create",
     },
     {
       key: "event",
       labelFr: "Planifier audience / échéance",
       labelEn: "Schedule hearing / deadline",
       href: buildHref("/calendar"),
+      perm: "event.create",
     },
-  ];
+  ].filter((a) => effectivePermissionSet.has(a.perm));
 
   const sampleNotifications = [
     {
@@ -515,7 +567,7 @@ export function AppShell({
         }
         className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5"
       >
-        {NAVIGATION_GROUPS.map((group) => (
+        {visibleNavigationGroups.map((group) => (
           <div key={group.key} className="space-y-1">
             {(!collapsed || isMobile) && (
               <p className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -785,53 +837,57 @@ export function AppShell({
             )}
 
             {/* Quick Create (+) */}
-            <div ref={quickCreateRef} className="relative hidden sm:block">
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() => setQuickCreateOpen((prev) => !prev)}
-                aria-expanded={quickCreateOpen}
-                aria-haspopup="menu"
-                aria-label={
-                  locale === "en" ? "Quick create" : "Création rapide"
-                }
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                <span className="hidden md:inline">
-                  {locale === "en" ? "Create" : "Créer"}
-                </span>
-              </Button>
-
-              {quickCreateOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 z-40 mt-1.5 w-60 rounded-lg border border-border bg-surface p-1.5 shadow-popover"
+            {quickCreateActions.length > 0 && (
+              <div ref={quickCreateRef} className="relative hidden sm:block">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setQuickCreateOpen((prev) => !prev)}
+                  aria-expanded={quickCreateOpen}
+                  aria-haspopup="menu"
+                  aria-label={
+                    locale === "en" ? "Quick create" : "Création rapide"
+                  }
                 >
-                  <p className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {locale === "en" ? "Quick create" : "Création rapide"}
-                  </p>
-                  {quickCreateActions.map((act) => (
-                    <a
-                      key={act.key}
-                      href={act.href}
-                      role="menuitem"
-                      onClick={() => setQuickCreateOpen(false)}
-                      className="flex items-center gap-2 rounded-md px-2.5 py-2 text-body-sm text-foreground hover:bg-surface-muted transition-colors"
-                    >
-                      <Plus
-                        className="h-3.5 w-3.5 text-accent"
-                        aria-hidden="true"
-                      />
-                      <span>{locale === "en" ? act.labelEn : act.labelFr}</span>
-                    </a>
-                  ))}
-                </div>
-              )}
-            </div>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden md:inline">
+                    {locale === "en" ? "Create" : "Créer"}
+                  </span>
+                </Button>
+
+                {quickCreateOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 z-40 mt-1.5 w-60 rounded-lg border border-border bg-surface p-1.5 shadow-popover"
+                  >
+                    <p className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {locale === "en" ? "Quick create" : "Création rapide"}
+                    </p>
+                    {quickCreateActions.map((act) => (
+                      <a
+                        key={act.key}
+                        href={act.href}
+                        role="menuitem"
+                        onClick={() => setQuickCreateOpen(false)}
+                        className="flex items-center gap-2 rounded-md px-2.5 py-2 text-body-sm text-foreground hover:bg-surface-muted transition-colors"
+                      >
+                        <Plus
+                          className="h-3.5 w-3.5 text-accent"
+                          aria-hidden="true"
+                        />
+                        <span>{locale === "en" ? act.labelEn : act.labelFr}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Offline Sync & Network Indicator (EXT-03) */}
-            <OfflineSyncIndicator locale={locale} />
+            {effectivePermissionSet.has("matter.view") && (
+              <OfflineSyncIndicator locale={locale} />
+            )}
 
             {/* Notifications Bell */}
             <div ref={notificationsRef} className="relative">

@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { SidePanel } from "@/components/app/side-panel";
+import { DeniedState } from "@/components/app/denied-state";
 import {
   UserPlus,
   ShieldCheck,
@@ -37,6 +38,7 @@ export default function UsersAdminPage() {
   const [users, setUsers] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [isDenied, setIsDenied] = useState(false);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [createdPasswordInfo, setCreatedPasswordInfo] = useState<{
     name: string;
@@ -66,11 +68,19 @@ export default function UsersAdminPage() {
     try {
       const data = await getUsersAction();
       setUsers(data);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      if (err?.message?.includes("Permission denied") || err?.code === "FORBIDDEN") {
+        setIsDenied(true);
+      } else {
+        console.error(err);
+      }
     } finally {
       setIsLoading(false);
     }
+  }
+
+  if (isDenied) {
+    return <DeniedState locale={locale} backHref={`/${locale}/dashboard`} />;
   }
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -79,9 +89,9 @@ export default function UsersAdminPage() {
     setIsSubmitting(true);
 
     try {
-      // Find roleId for newRole
+      // Pass canonical role key (or resolved role ID) — createUser resolves both
       const roleItem = users.find((u) => u.role.key === newRole)?.role;
-      const roleId = roleItem?.id || "role_lead";
+      const roleId = roleItem?.id || newRole;
 
       const res = await createUserAction({
         name: newName,

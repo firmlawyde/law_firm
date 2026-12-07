@@ -4,6 +4,8 @@ import { redirect } from "next/navigation";
 import { db } from "@/server/db";
 import { listAllTasks } from "@/server/services/task-service";
 import { accessibleMatterFilter } from "@/server/auth/matter-access";
+import { isForbiddenError } from "@/server/auth/errors";
+import { DeniedState } from "@/components/app/denied-state";
 import { TasksClient } from "./tasks-client";
 
 export default async function TasksPage({
@@ -19,20 +21,31 @@ export default async function TasksPage({
     redirect(`/${locale}/login`);
   }
 
-  const [rawTasks, users, matters] = await Promise.all([
-    listAllTasks({}, session),
-    db.user.findMany({
-      where: { status: "ACTIVE" },
-      select: { id: true, name: true, email: true },
-      orderBy: { name: "asc" },
-    }),
-    db.matter.findMany({
-      where: accessibleMatterFilter(session),
-      select: { id: true, reference: true, title: true },
-      orderBy: { reference: "asc" },
-      take: 100,
-    }),
-  ]);
+  let rawTasks: Awaited<ReturnType<typeof listAllTasks>>;
+  let users: { id: string; name: string; email: string }[];
+  let matters: { id: string; reference: string; title: string }[];
+
+  try {
+    [rawTasks, users, matters] = await Promise.all([
+      listAllTasks({}, session),
+      db.user.findMany({
+        where: { status: "ACTIVE" },
+        select: { id: true, name: true, email: true },
+        orderBy: { name: "asc" },
+      }),
+      db.matter.findMany({
+        where: accessibleMatterFilter(session),
+        select: { id: true, reference: true, title: true },
+        orderBy: { reference: "asc" },
+        take: 100,
+      }),
+    ]);
+  } catch (err) {
+    if (isForbiddenError(err)) {
+      return <DeniedState locale={locale} backHref={`/${locale}/dashboard`} />;
+    }
+    throw err;
+  }
 
   const serializedTasks = rawTasks.map((t) => ({
     id: t.id,

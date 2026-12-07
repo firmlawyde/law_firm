@@ -4,6 +4,8 @@ import { redirect } from "next/navigation";
 import { db } from "@/server/db";
 import { listAllDocuments } from "@/server/services/document-service";
 import { accessibleMatterFilter } from "@/server/auth/matter-access";
+import { isForbiddenError } from "@/server/auth/errors";
+import { DeniedState } from "@/components/app/denied-state";
 import { DocumentsClient } from "./documents-client";
 
 export default async function DocumentsPage({
@@ -19,8 +21,17 @@ export default async function DocumentsPage({
     redirect(`/${locale}/login`);
   }
 
-  const [rawDocs, categories, matters] = await Promise.all([
-    listAllDocuments({}, session),
+  let rawDocs: Awaited<ReturnType<typeof listAllDocuments>>;
+  try {
+    rawDocs = await listAllDocuments({}, session);
+  } catch (err) {
+    if (isForbiddenError(err)) {
+      return <DeniedState locale={locale} backHref={`/${locale}/dashboard`} />;
+    }
+    throw err;
+  }
+
+  const [categories, matters] = await Promise.all([
     db.documentCategory.findMany({
       orderBy: { nameFr: "asc" },
       select: { id: true, key: true, nameFr: true, nameEn: true },

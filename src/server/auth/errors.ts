@@ -47,3 +47,13 @@ export class ValidationError extends Error {
   }
 }
 
+export function isForbiddenError(err: unknown): err is ForbiddenError {
+  if (!err || typeof err !== "object") return false;
+  return (
+    err instanceof ForbiddenError ||
+    (err as any).code === "FORBIDDEN" ||
+    (err as any).name === "ForbiddenError"
+  );
+}
+
+

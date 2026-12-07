@@ -42,6 +42,7 @@ export default async function AppLayout({
       locale={locale}
       userName={session.user.name}
       userRoleLabel={userRole}
+      userRoleKey={session.user.roleKey}
     >
       <div className="p-4 sm:p-6 lg:p-8">
         {children}

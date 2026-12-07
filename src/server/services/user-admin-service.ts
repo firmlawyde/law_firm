@@ -94,9 +94,11 @@ export async function createUser(
     });
   }
 
-  // Verify role exists
-  const targetRole = await db.role.findUnique({
-    where: { id: input.roleId },
+  // Verify role exists (accepts either Role UUID or canonical Role key)
+  const targetRole = await db.role.findFirst({
+    where: {
+      OR: [{ id: input.roleId }, { key: input.roleId }],
+    },
   });
 
   if (!targetRole) {
@@ -117,7 +119,7 @@ export async function createUser(
         id: userId,
         email: normalizedEmail,
         name: input.name.trim(),
-        roleId: input.roleId,
+        roleId: targetRole.id,
         locale: input.locale || "FR",
         status: "ACTIVE",
         emailVerified: true,

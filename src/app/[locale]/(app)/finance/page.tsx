@@ -5,7 +5,16 @@ import { db } from "@/server/db";
 import { accessibleMatterFilter } from "@/server/auth/matter-access";
 import { computeInvoiceFinancialStatus } from "@/server/services/invoice-service";
 import { listPendingPayments } from "@/server/services/payment-service";
+import { DeniedState } from "@/components/app/denied-state";
 import { FinanceClient } from "./finance-client";
+
+const FINANCE_ALLOWED_ROLES = new Set([
+  "PARTNER",
+  "LEAD_LAWYER",
+  "ASSOCIATE_LAWYER",
+  "SECRETARY",
+  "ACCOUNTANT",
+]);
 
 export default async function FinancePage({
   params,
@@ -18,6 +27,10 @@ export default async function FinancePage({
   const session = await getServerSession();
   if (!session) {
     redirect(`/${locale}/login`);
+  }
+
+  if (!FINANCE_ALLOWED_ROLES.has(session.user.roleKey)) {
+    return <DeniedState locale={locale} backHref={`/${locale}/dashboard`} />;
   }
 
   const matterFilter = accessibleMatterFilter(session);

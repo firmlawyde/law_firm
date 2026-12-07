@@ -2,6 +2,8 @@ import React from "react";
 import { notFound, redirect } from "next/navigation";
 import { getServerSession } from "@/server/auth/session";
 import { getMatterById } from "@/server/services/matter-service";
+import { isForbiddenError } from "@/server/auth/errors";
+import { DeniedState } from "@/components/app/denied-state";
 import { db } from "@/server/db";
 import { MatterDetailClient } from "./matter-detail-client";
 
@@ -14,18 +16,19 @@ interface PageProps {
 
 export default async function MatterDetailPage({ params }: PageProps) {
   const { locale, id } = await params;
+  const normalizedLocale = (locale === "en" ? "en" : "fr") as "fr" | "en";
   const session = await getServerSession();
 
   if (!session) {
-    redirect(`/${locale}/login`);
+    redirect(`/${normalizedLocale}/login`);
   }
 
   let matter;
   try {
     matter = await getMatterById(id, session);
   } catch (error: any) {
-    if (error?.status === 403 || error?.statusCode === 403 || error?.code === "FORBIDDEN") {
-      notFound();
+    if (isForbiddenError(error) || error?.status === 403 || error?.statusCode === 403) {
+      return <DeniedState locale={normalizedLocale} backHref={`/${normalizedLocale}/dashboard`} />;
     }
     throw error;
   }

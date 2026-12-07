@@ -2,12 +2,21 @@ import { getServerSession } from "@/server/auth/session";
 import { redirect } from "next/navigation";
 import { listEvents } from "@/server/services/event-service";
 import { listMatters } from "@/server/services/matter-service";
+import { isForbiddenError } from "@/server/auth/errors";
+import { DeniedState } from "@/components/app/denied-state";
 import { CalendarClient, SerializedEvent } from "./calendar-client";
 
-export default async function CalendarPage() {
+export default async function CalendarPage({
+  params,
+}: {
+  params?: { locale?: string } | Promise<{ locale?: string }>;
+}) {
+  const resolvedParams = await Promise.resolve(params);
+  const locale = (resolvedParams?.locale === "en" ? "en" : "fr") as "fr" | "en";
+
   const session = await getServerSession();
   if (!session) {
-    redirect("/login");
+    redirect(`/${locale}/login`);
   }
 
   // Fetch events for initial view (e.g. current month +/- 2 months)
@@ -15,10 +24,20 @@ export default async function CalendarPage() {
   const from = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const to = new Date(now.getFullYear(), now.getMonth() + 2, 0);
 
-  const [rawEvents, mattersResult] = await Promise.all([
-    listEvents({ from, to }, session),
-    listMatters({ pageSize: 100 }, session),
-  ]);
+  let rawEvents: Awaited<ReturnType<typeof listEvents>>;
+  let mattersResult: Awaited<ReturnType<typeof listMatters>>;
+
+  try {
+    [rawEvents, mattersResult] = await Promise.all([
+      listEvents({ from, to }, session),
+      listMatters({ pageSize: 100 }, session),
+    ]);
+  } catch (err) {
+    if (isForbiddenError(err)) {
+      return <DeniedState locale={locale} backHref={`/${locale}/dashboard`} />;
+    }
+    throw err;
+  }
 
   const serializedEvents: SerializedEvent[] = rawEvents.map((ev) => ({
     id: ev.id,

@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import {
   PrismaClient,
   PartyType,
@@ -21,7 +23,47 @@ import {
   RoleKey,
 } from "../src/server/auth/permission-matrix";
 
-const prisma = new PrismaClient();
+// Ensure .env variables (PROD_PARTNER_*, PROD_ADMIN_*, DATABASE_URL) are loaded into process.env when invoked via tsx
+const envFilePath = path.resolve(process.cwd(), ".env");
+if (fs.existsSync(envFilePath)) {
+  const envContent = fs.readFileSync(envFilePath, "utf8");
+  for (const line of envContent.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx > 0) {
+      const key = trimmed.slice(0, eqIdx).trim();
+      const rawVal = trimmed
+        .slice(eqIdx + 1)
+        .trim()
+        .replace(/;+$/, "")
+        .trim()
+        .replace(/^["']|["']$/g, "")
+        .trim();
+      if (process.env[key] === undefined) {
+        process.env[key] = rawVal;
+      }
+    }
+  }
+}
+
+function getSeedDatabaseUrl(): string | undefined {
+  const raw = process.env.DATABASE_URL;
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw);
+    if (!u.searchParams.has("connect_timeout")) u.searchParams.set("connect_timeout", "30");
+    if (!u.searchParams.has("pool_timeout")) u.searchParams.set("pool_timeout", "30");
+    return u.toString();
+  } catch {
+    return raw;
+  }
+}
+
+const seedDbUrl = getSeedDatabaseUrl();
+const prisma = new PrismaClient(
+  seedDbUrl ? { datasources: { db: { url: seedDbUrl } } } : undefined,
+);
 
 async function main() {
   console.log("🌱 Starting database seed...");
@@ -1243,8 +1285,15 @@ async function main() {
   // 11. PostgreSQL Search Extensions (unaccent, pg_trgm)
   // ---------------------------------------------------------------------------
   console.log("→ Ensuring PostgreSQL extensions (unaccent, pg_trgm)...");
-  await prisma.$executeRawUnsafe("CREATE EXTENSION IF NOT EXISTS unaccent;");
-  await prisma.$executeRawUnsafe("CREATE EXTENSION IF NOT EXISTS pg_trgm;");
+  try {
+    await prisma.$executeRawUnsafe("CREATE EXTENSION IF NOT EXISTS unaccent;");
+    await prisma.$executeRawUnsafe("CREATE EXTENSION IF NOT EXISTS pg_trgm;");
+  } catch (extErr: any) {
+    console.warn(
+      "⚠️  Could not run CREATE EXTENSION directly (managed cloud DBs like Supabase enable extensions via Dashboard / extensions schema):",
+      extErr?.message || extErr,
+    );
+  }
 
   // ---------------------------------------------------------------------------
   // 12. Canonical Legal Library (OHADA, Cameroon, CEMAC - EXT-04)
@@ -1254,27 +1303,51 @@ async function main() {
   await seedCanonicalLegalLibrary();
 
   // ---------------------------------------------------------------------------
-  // 13. Bootstrap Initial Accounts (ONLY if database has 0 users)
+  // 13. Bootstrap Initial Accounts
+  //     Creates or syncs bootstrap PARTNER & TECHNICAL_ADMIN accounts if:
+  //     - Database has 0 users, OR
+  //     - The bootstrap account has never logged in yet (lastLoginAt === null)
+  //       and PROD_*_PASSWORD is set in env, OR
+  //     - PROD_FORCE_RESET_BOOTSTRAP="true" is explicitly set.
   // ---------------------------------------------------------------------------
+  const cleanEnv = (val?: string): string | undefined => {
+    if (!val) return undefined;
+    const cleaned = val
+      .trim()
+      .replace(/;+$/, "")
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .trim();
+    return cleaned || undefined;
+  };
+
   const existingUsers = await prisma.user.count();
-  if (existingUsers === 0) {
+  const forceReset = cleanEnv(process.env.PROD_FORCE_RESET_BOOTSTRAP) === "true";
+
+  const existingPartner = await prisma.user.findUnique({
+    where: { id: "usr_prod_partner_01" },
+  });
+  const existingAdmin = await prisma.user.findUnique({
+    where: { id: "usr_prod_admin_01" },
+  });
+
+  const shouldSyncPartner =
+    existingUsers === 0 ||
+    forceReset ||
+    (Boolean(cleanEnv(process.env.PROD_PARTNER_PASSWORD)) &&
+      (!existingPartner || existingPartner.lastLoginAt === null));
+
+  const shouldSyncAdmin =
+    existingUsers === 0 ||
+    forceReset ||
+    (Boolean(cleanEnv(process.env.PROD_ADMIN_PASSWORD)) &&
+      (!existingAdmin || existingAdmin.lastLoginAt === null));
+
+  if (shouldSyncPartner || shouldSyncAdmin) {
     console.log(
-      "→ No users found. Creating bootstrap PARTNER and TECHNICAL_ADMIN accounts...",
+      "→ Provisioning / syncing bootstrap PARTNER and TECHNICAL_ADMIN accounts...",
     );
-    const crypto = await import("crypto");
     const { hash } = await import("@node-rs/argon2");
-
-    const partnerEmail = (process.env.PROD_PARTNER_EMAIL || "associe@gmail.com")
-      .trim()
-      .toLowerCase();
-    const partnerName = process.env.PROD_PARTNER_NAME || "Associé Fondateur";
-    const partnerPass = process.env.PROD_PARTNER_PASSWORD || "11111111";
-
-    const adminEmail = (process.env.PROD_ADMIN_EMAIL || "admin@gmail.com")
-      .trim()
-      .toLowerCase();
-    const adminName = process.env.PROD_ADMIN_NAME || "Administrateur Technique";
-    const adminPass = process.env.PROD_ADMIN_PASSWORD || "11111111";
 
     const partnerRoleId = roleMap.get("PARTNER");
     const adminRoleId = roleMap.get("TECHNICAL_ADMIN");
@@ -1283,71 +1356,115 @@ async function main() {
       throw new Error("Missing canonical PARTNER or TECHNICAL_ADMIN role.");
     }
 
-    const partnerId = "usr_prod_partner_01";
-    const adminId = "usr_prod_admin_01";
+    const partnerEmail = (cleanEnv(process.env.PROD_PARTNER_EMAIL) || "associe@gmail.com").toLowerCase();
+    const partnerName = cleanEnv(process.env.PROD_PARTNER_NAME) || "Associé Fondateur";
+    const partnerPass = cleanEnv(process.env.PROD_PARTNER_PASSWORD) || "11111111";
 
-    const partnerHash = await hash(partnerPass);
-    const adminHash = await hash(adminPass);
+    const adminEmail = (cleanEnv(process.env.PROD_ADMIN_EMAIL) || "admin@gmail.com").toLowerCase();
+    const adminName = cleanEnv(process.env.PROD_ADMIN_NAME) || "Administrateur Technique";
+    const adminPass = cleanEnv(process.env.PROD_ADMIN_PASSWORD) || "11111111";
 
-    await prisma.user.create({
-      data: {
-        id: partnerId,
-        email: partnerEmail,
-        name: partnerName,
-        roleId: partnerRoleId,
-        status: UserStatus.ACTIVE,
-        locale: Locale.FR,
-        emailVerified: true,
-      },
-    });
+    if (shouldSyncPartner) {
+      const partnerId = "usr_prod_partner_01";
+      const partnerHash = await hash(partnerPass);
 
-    await prisma.account.create({
-      data: {
-        id: `acc_${partnerId}`,
-        accountId: partnerId,
-        providerId: "credential",
-        userId: partnerId,
-        password: partnerHash,
-      },
-    });
+      await prisma.user.upsert({
+        where: { id: partnerId },
+        update: {
+          email: partnerEmail,
+          name: partnerName,
+          roleId: partnerRoleId,
+          status: UserStatus.ACTIVE,
+          emailVerified: true,
+        },
+        create: {
+          id: partnerId,
+          email: partnerEmail,
+          name: partnerName,
+          roleId: partnerRoleId,
+          status: UserStatus.ACTIVE,
+          locale: Locale.FR,
+          emailVerified: true,
+        },
+      });
 
-    await prisma.user.create({
-      data: {
-        id: adminId,
-        email: adminEmail,
-        name: adminName,
-        roleId: adminRoleId,
-        status: UserStatus.ACTIVE,
-        locale: Locale.FR,
-        emailVerified: true,
-      },
-    });
+      await prisma.account.upsert({
+        where: { id: `acc_${partnerId}` },
+        update: {
+          accountId: partnerId,
+          providerId: "credential",
+          password: partnerHash,
+        },
+        create: {
+          id: `acc_${partnerId}`,
+          accountId: partnerId,
+          providerId: "credential",
+          userId: partnerId,
+          password: partnerHash,
+        },
+      });
+    }
 
-    await prisma.account.create({
-      data: {
-        id: `acc_${adminId}`,
-        accountId: adminId,
-        providerId: "credential",
-        userId: adminId,
-        password: adminHash,
-      },
-    });
+    if (shouldSyncAdmin) {
+      const adminId = "usr_prod_admin_01";
+      const adminHash = await hash(adminPass);
+
+      await prisma.user.upsert({
+        where: { id: adminId },
+        update: {
+          email: adminEmail,
+          name: adminName,
+          roleId: adminRoleId,
+          status: UserStatus.ACTIVE,
+          emailVerified: true,
+        },
+        create: {
+          id: adminId,
+          email: adminEmail,
+          name: adminName,
+          roleId: adminRoleId,
+          status: UserStatus.ACTIVE,
+          locale: Locale.FR,
+          emailVerified: true,
+        },
+      });
+
+      await prisma.account.upsert({
+        where: { id: `acc_${adminId}` },
+        update: {
+          accountId: adminId,
+          providerId: "credential",
+          password: adminHash,
+        },
+        create: {
+          id: `acc_${adminId}`,
+          accountId: adminId,
+          providerId: "credential",
+          userId: adminId,
+          password: adminHash,
+        },
+      });
+    }
 
     console.log("=======================================================");
-    console.log("🔐 BOOTSTRAP PRODUCTION ACCOUNTS CREATED (SAVE NOW!):");
+    console.log("🔐 BOOTSTRAP PRODUCTION ACCOUNTS SYNCED:");
+    if (shouldSyncPartner) {
+      console.log(
+        `• PARTNER         : ${partnerEmail} / ${cleanEnv(process.env.PROD_PARTNER_PASSWORD) ? "(from PROD_PARTNER_PASSWORD in .env)" : partnerPass}`,
+      );
+    }
+    if (shouldSyncAdmin) {
+      console.log(
+        `• TECHNICAL_ADMIN : ${adminEmail} / ${cleanEnv(process.env.PROD_ADMIN_PASSWORD) ? "(from PROD_ADMIN_PASSWORD in .env)" : adminPass}`,
+      );
+    }
     console.log(
-      `• PARTNER         : ${partnerEmail} / ${process.env.PROD_PARTNER_PASSWORD ? "(from env)" : partnerPass}`,
-    );
-    console.log(
-      `• TECHNICAL_ADMIN : ${adminEmail} / ${process.env.PROD_ADMIN_PASSWORD ? "(from env)" : adminPass}`,
-    );
-    console.log(
-      "⚠️  Change these passwords and enable 2FA immediately on first login!",
+      "⚠️  Enable 2FA immediately on first login!",
     );
     console.log("=======================================================");
   } else {
     console.log(
-      `→ Existing users detected (${existingUsers}). Skipping bootstrap account creation.`,
+      `→ Existing active bootstrap users have already logged in (${existingUsers} total users). Skipping credential sync.`,
     );
   }
 

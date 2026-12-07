@@ -1,5 +1,8 @@
 import React from "react";
 import { getServerSession } from "@/server/auth/session";
+import { authorize } from "@/server/auth/authorize";
+import { isForbiddenError } from "@/server/auth/errors";
+import { DeniedState } from "@/components/app/denied-state";
 import { MatterCreateStepper } from "./matter-create-stepper";
 import { db } from "@/server/db";
 import { redirect } from "next/navigation";
@@ -14,6 +17,15 @@ export default async function NewMatterPage({
 
   if (!session) {
     redirect(`/${locale}/login`);
+  }
+
+  try {
+    await authorize(session, "matter.create");
+  } catch (err) {
+    if (isForbiddenError(err)) {
+      return <DeniedState locale={locale} backHref={`/${locale}/dashboard`} />;
+    }
+    throw err;
   }
 
   const [categories, lawyers, clients] = await Promise.all([

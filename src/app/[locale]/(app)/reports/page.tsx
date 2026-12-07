@@ -3,6 +3,9 @@ import { getServerSession } from "@/server/auth/session";
 import { redirect } from "next/navigation";
 import { db } from "@/server/db";
 import { accessibleMatterFilter } from "@/server/auth/matter-access";
+import { authorize } from "@/server/auth/authorize";
+import { isForbiddenError } from "@/server/auth/errors";
+import { DeniedState } from "@/components/app/denied-state";
 import { getLawyerWorkloadOverview } from "@/server/services/workload-service";
 import { ReportsClient } from "./reports-client";
 
@@ -17,6 +20,15 @@ export default async function ReportsPage({
   const session = await getServerSession();
   if (!session) {
     redirect(`/${locale}/login`);
+  }
+
+  try {
+    await authorize(session, "report.view");
+  } catch (err) {
+    if (isForbiddenError(err)) {
+      return <DeniedState locale={locale} backHref={`/${locale}/dashboard`} />;
+    }
+    throw err;
   }
 
   const matterFilter = accessibleMatterFilter(session);

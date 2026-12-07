@@ -1,6 +1,8 @@
 import React from "react";
 import { getServerSession } from "@/server/auth/session";
 import { listMatters } from "@/server/services/matter-service";
+import { isForbiddenError } from "@/server/auth/errors";
+import { DeniedState } from "@/components/app/denied-state";
 import { MattersClient } from "./matters-client";
 import { db } from "@/server/db";
 import { redirect } from "next/navigation";
@@ -17,8 +19,17 @@ export default async function MattersPage({
     redirect(`/${locale}/login`);
   }
 
-  const [mattersResult, categories, steps, lawyers] = await Promise.all([
-    listMatters({ pageSize: 100 }, session),
+  let mattersResult: Awaited<ReturnType<typeof listMatters>>;
+  try {
+    mattersResult = await listMatters({ pageSize: 100 }, session);
+  } catch (err) {
+    if (isForbiddenError(err)) {
+      return <DeniedState locale={locale} backHref={`/${locale}/dashboard`} />;
+    }
+    throw err;
+  }
+
+  const [categories, steps, lawyers] = await Promise.all([
     db.matterCategory.findMany({
       orderBy: { nameFr: "asc" },
       select: { id: true, nameFr: true, nameEn: true },
